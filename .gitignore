@@ -7,3 +7,9 @@ __pycache__/
 .venv/
 data/
 *.pyc
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+!paper/*.pdf
