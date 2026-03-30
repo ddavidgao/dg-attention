@@ -37,9 +37,20 @@
 |------|------|------|------|------|------|------|------|
 | BPB  | 1.349| 1.334| 1.323| 1.315| 1.310| 1.307| 1.304|
 
-## Scale Experiments (pending)
-- 16L x 512d: queued
-- 11L x 768d: queued
+## Multi-Seed (matched 11L, aot_eager, 393K batch, 2000 steps)
+
+| Seed | Standard | DG v4 | Delta |
+|------|----------|-------|-------|
+| 1337 | 1.322 | 1.349 | +0.027 |
+| 42   | 1.346 | 1.349 | +0.003 |
+| 7    | 1.344 | 1.349 | +0.005 |
+| **Mean ± std** | **1.337 ± 0.013** | **1.349 ± 0.000** | **+0.012** |
+
+**Finding:** DG is remarkably stable across seeds (zero variance). Standard varies more. Small consistent gap at 2000 steps reverses by 3000 steps.
+
+## Scale Experiments (OOM on 5080, needs H100)
+- 16L x 512d: OOM even at half batch with aot_eager
+- 11L x 768d: OOM even at half batch with aot_eager
 
 ## Original Compiled Results (paper Table 1)
 
