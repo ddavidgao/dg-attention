@@ -339,7 +339,7 @@ If this interpretation is correct, the crossover point should shift earlier as m
 \paragraph{Reinterpreting gate collapse.}
 The observation that learned $\beta$ drifts toward raw content at larger batch sizes (Section~\ref{sec:gate_collapse}) was initially treated as a failure mode to be fixed. A more nuanced interpretation: the gate may be \emph{correctly} adapting to the training regime. Larger batches provide more diverse examples per step, reducing the redundancy between adjacent tokens in the gradient signal. If inter-token redundancy is what differential payloads exploit, then a regime with less redundancy may genuinely benefit less from differential encoding, and the gate learns this.
 
-This interpretation connects to the angular concentration framework from KV cache quantization \citep{han2025polarquant,zandieh2025turboquant}. Differential payloads exploit \emph{local sequential redundancy}---adjacent tokens producing similar representations. Larger batches contain more diverse token sequences per gradient step, potentially reducing this redundancy. The variance ratio measurements (Section~\ref{sec:varratio}) confirm that training does create inter-token redundancy ($r_\ell \approx 0.91$), but the effect is uniform across depth. Gate collapse at large batch sizes may therefore reflect a \emph{global} reduction in redundancy rather than a depth-specific one. This yields a testable prediction: $r_\ell$ measured at different batch sizes should show uniformly higher values (less redundancy) at larger batch sizes, directly quantifying what the gate responds to.
+This interpretation connects to the angular concentration framework from KV cache quantization \citep{han2025polarquant,zandieh2025turboquant}. Differential payloads exploit \emph{local sequential redundancy}---adjacent tokens producing similar representations. The variance ratio measurements (Section~\ref{sec:varratio}) reveal that DG's interaction with the redundancy structure is itself batch-size-dependent: at 393K batch tokens, DG amplifies inter-token redundancy in deep layers, while preliminary evidence at 786K batch tokens suggests DG may instead consume it. This parallels the gate collapse observation---at larger batch sizes, both the learned gate and the redundancy dynamics shift toward different equilibria.
 
 Under this interpretation, the fixed depth schedule is not a general solution---it is a schedule calibrated to the small-batch redundancy profile. It eliminates collapse at the cost of potentially over-committing to differential encoding in regimes where the model would prefer less. Whether this trade-off is favorable at larger batch sizes is an open empirical question.
 
@@ -348,7 +348,7 @@ The prev-token differential is a discrete first-order difference operator. In si
 
 This framing gains formal support from the KV cache quantization literature. \citet{zandieh2025turboquant} prove that vectors with concentrated coordinate distributions can be quantized to 3 bits with no accuracy loss, because their angular distributions are analytically bounded (converging to $\mathcal{N}(0, 1/d)$ in high dimensions). The key insight for DG Attention is that differential payloads occupy a lower-entropy space than raw projections: a trained model's adjacent-token representations are locally correlated, so their difference $\mathbf{p}_t - \alpha_\ell \cdot \mathbf{p}_{t-1}$ has smaller norm and tighter angular distribution than either vector alone.
 
-Measurements on matched architectures (Section~\ref{sec:varratio}) confirm this connection quantitatively. A standard attention model trained for 2000 steps develops a depth-varying redundancy gradient: $r_\ell$ ranges from 1.34 (shallow) to 0.94 (deepest layer), meaning deep layers' value projections carry progressively more inter-token redundancy. The DG-trained model shows a flat residual at $r_\ell \approx 0.91$---the depth schedule has consumed the gradient. The differential payload effectively removes the low-frequency (redundant) component from the value stream, and the depth schedule's linear interpolation is roughly matched to the gradient's shape.
+Measurements on matched architectures (Section~\ref{sec:varratio}) confirm that standard attention develops a depth-varying redundancy gradient across all tested seeds: $r_\ell$ decreases from $\sim$1.4 (shallow) to $\sim$0.7 (deepest layer), meaning deep layers' value projections carry progressively more inter-token redundancy. DG Attention's interaction with this gradient is \emph{batch-size-dependent}: at 393K batch tokens, DG amplifies the gradient (mean gradient +0.99 vs standard's +0.73 across 3 seeds), while a preliminary measurement at 786K batch tokens (single seed, compiled) showed DG flattening the profile to a uniform $r_\ell \approx 0.91$. This suggests that the differential payload's effect on the redundancy structure transitions from amplification at small batch to consumption at large batch---a prediction directly testable with matched large-batch experiments on H100 (Section~\ref{sec:future}).
 
 \paragraph{Connection to induction heads.}
 \citet{olsson2022induction} show that transformers naturally develop prev-token heads that attend to position $t-1$ and copy that information forward. DG Attention provides an explicit inductive bias for this circuit in the value stream. However, there is an important distinction: natural prev-token heads \emph{copy} $\mathbf{x}_{t-1}$, while DG Attention computes $\mathbf{x}_t - \mathbf{x}_{t-1}$. The differential does not provide prev-token content---it provides the \emph{change from} prev-token content. Whether this helps or competes with natural induction head formation is not clear from the current experiments.
@@ -361,28 +361,24 @@ To characterize the concentration structure that DG Attention exploits, I measur
     r_\ell = \frac{\text{Var}(\mathbf{p}_t - \mathbf{p}_{t-1})}{\text{Var}(\mathbf{p}_t)} \quad \text{for each layer } \ell
     \label{eq:varratio}
 \end{equation}
-where $\mathbf{p}_t$ is the output of the payload (or value) projection at position $t$, measured by hooking into each layer during a forward pass over 4096 tokens. I compare three conditions using the same 11-layer U-Net architecture, identical hyperparameters, and seed: (1) random initialization (control), (2) standard attention trained for 2000 steps, and (3) DG v4 trained for 2000 steps.
+where $\mathbf{p}_t$ is the output of the payload (or value) projection at position $t$, measured by hooking into each layer during a forward pass over 4096 tokens. I measure under two training regimes: (1) matched 393K-batch \texttt{aot\_eager} runs across 3 seeds (the same setup as the ablations and multi-seed experiments), and (2) a single 786K-batch compiled run (the same setup as the original convergence comparison in Table~\ref{tab:convergence}).
 
 \begin{table}[H]
 \centering
-\caption{Per-layer variance ratio $r_\ell$ under three matched conditions. At random init, $r_\ell \approx 1.0$ (no inter-token redundancy). Standard attention training creates a strong depth gradient ($r_0 = 1.34 \to r_{10} = 0.94$), with deep layers developing the most inter-token redundancy. DG training produces a flat profile ($r_\ell \approx 0.91$), indicating the depth schedule consumed the gradient.}
+\caption{Per-layer variance ratio $r_\ell$ (mean $\pm$ std across 3 seeds) at 393K batch tokens. Both standard and DG attention develop depth gradients with minimum $r_\ell$ at layer 10. DG produces lower $r_\ell$ values overall and a steeper gradient than standard, indicating that DG \emph{amplifies} rather than consumes inter-token redundancy at this batch size.}
 \label{tab:varratio}
 \vspace{0.5em}
 \begin{tabular}{@{}rcccc@{}}
 \toprule
-Layer $\ell$ & $\alpha_\ell$ & Random init & Std (trained) & DG (trained) \\
+Layer $\ell$ & $\alpha_\ell$ & Random init & Std (3 seeds) & DG (3 seeds) \\
 \midrule
-0  & 0.0 & 1.000 & 1.344 & 0.936 \\
-1  & 0.1 & 0.999 & 1.354 & 0.926 \\
-2  & 0.2 & 0.999 & 1.468 & 0.930 \\
-3  & 0.3 & 0.999 & \textbf{1.511} & 0.902 \\
-4  & 0.4 & 1.000 & 1.379 & 0.909 \\
-5  & 0.5 & 0.999 & 1.174 & 0.910 \\
-6  & 0.6 & 1.000 & 1.239 & 0.907 \\
-7  & 0.7 & 0.999 & 1.315 & \textbf{0.897} \\
-8  & 0.8 & 0.999 & 1.446 & 0.905 \\
-9  & 0.9 & 1.001 & 1.347 & 0.915 \\
-10 & 1.0 & 0.999 & \textbf{0.942} & 0.927 \\
+0  & 0.0 & 1.000 & 1.45 $\pm$ 0.08 & 1.36 $\pm$ 0.06 \\
+3  & 0.3 & 0.999 & 1.52 $\pm$ 0.01 & 1.35 $\pm$ 0.05 \\
+5  & 0.5 & 0.999 & 0.98 $\pm$ 0.15 & 0.68 $\pm$ 0.15 \\
+7  & 0.7 & 0.999 & 1.27 $\pm$ 0.03 & 0.83 $\pm$ 0.08 \\
+10 & 1.0 & 0.999 & 0.72 $\pm$ 0.18 & 0.37 $\pm$ 0.03 \\
+\midrule
+\multicolumn{2}{c}{Gradient ($r_0 - r_{10}$)} & $\approx 0$ & +0.73 $\pm$ 0.24 & +0.99 $\pm$ 0.05 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -390,18 +386,16 @@ Layer $\ell$ & $\alpha_\ell$ & Random init & Std (trained) & DG (trained) \\
 Three findings emerge:
 
 \paragraph{1.\ Standard attention develops depth-varying inter-token redundancy.}
-At random initialization, $r_\ell \approx 1.0$ for all layers---adjacent tokens' projections are independent. After 2000 steps of standard attention training, a strong depth gradient emerges: $r_\ell$ ranges from 1.34 at shallow layers to 0.94 at the deepest layer (layer 10). The deepest layer develops the most inter-token redundancy, with $r_{10} < 1.0$ indicating that adjacent-token differences carry \emph{less} variance than raw projections. This gradient is learned, not architectural.
+At random initialization, $r_\ell \approx 1.0$ for all layers---adjacent tokens' projections are independent. After 2000 steps of training, a strong depth gradient emerges across all seeds: the mean $r_\ell$ decreases from 1.45 (shallow) to 0.72 (layer 10). The deepest layer consistently develops the most inter-token redundancy, with $r_{10} < 1.0$ indicating that adjacent-token differences carry less variance than raw projections. This gradient is learned, not architectural, and is robust across seeds.
 
-\paragraph{2.\ DG Attention consumes the redundancy gradient.}
-The DG-trained model shows a flat profile ($r_\ell \approx 0.91$, spread of only 0.039 across layers) compared to standard attention's spread of 0.57. The depth schedule has extracted the depth-varying redundancy structure that standard attention develops, leaving a uniform residual. This is direct evidence that DG Attention exploits a real structure in the representation space---the differential payloads remove inter-token redundancy that increases with depth, and the depth schedule's linear interpolation from raw (shallow) to differential (deep) is matched to this gradient.
+\paragraph{2.\ DG amplifies the redundancy gradient at small batch, but may consume it at large batch.}
+At 393K batch tokens, DG does \emph{not} flatten the gradient---it amplifies it. The DG mean gradient ($r_0 - r_{10} = +0.99$) is steeper than standard's (+0.73), with DG producing lower $r_\ell$ values at every layer, especially in deep layers ($r_{10} = 0.37$ vs standard's $0.72$). However, a preliminary measurement on a 786K-batch compiled model (single seed) showed a qualitatively different result: DG produced a flat profile ($r_\ell \approx 0.91$ across all layers), suggesting the depth schedule \emph{consumed} rather than amplified the gradient at larger batch size. This batch-size-dependent behavior parallels the gate collapse phenomenon (Section~\ref{sec:gate_collapse}) and suggests that DG Attention's interaction with the redundancy structure depends on the training regime. Matched multi-seed measurements at 786K batch are needed to confirm this transition (Section~\ref{sec:future}).
 
-\paragraph{3.\ The standard model's redundancy profile reflects the U-Net architecture.}
-The standard model's $r_\ell$ profile is not monotonically decreasing---it peaks at layer 3 ($r_3 = 1.51$), dips at layer 5 ($r_5 = 1.17$), rises again through layers 6--8, then drops sharply at layer 10 ($r_{10} = 0.94$). This non-monotonic structure aligns with the 11-layer U-Net's skip connections: the encoder-decoder boundary falls near layer 5, where skip connections inject shallow features into the decoder stream, temporarily disrupting inter-token correlation. The deepest layer (layer 10), farthest from any skip injection, develops the strongest redundancy.
-
-This suggests that the optimal depth schedule for a U-Net transformer should be shaped by the skip-connection topology, not a simple linear ramp. A schedule that commits most strongly to differential encoding at the skip-connection boundaries (where redundancy is disrupted) and at the deepest layers (where redundancy is strongest) could outperform the current linear schedule. This is a concrete, testable hypothesis for a future version.
+\paragraph{3.\ The redundancy profile reflects the U-Net architecture.}
+Across both standard and DG models and all seeds, the $r_\ell$ profile is non-monotonic---it dips near layer 5 (the encoder-decoder boundary where skip connections inject shallow features) before partially recovering. The deepest layer (layer 10), farthest from any skip injection, consistently develops the strongest redundancy. This suggests that the optimal depth schedule should account for skip-connection topology, committing most strongly to differential encoding at the deepest layers and at the skip boundaries where correlation is disrupted.
 
 \paragraph{Limitations.}
-The current results establish that (1) differential payloads improve BPB over standard attention, (2) the improvement is sustained to at least 5000 steps, (3) the depth schedule is necessary (constant-$\alpha$ hurts), and (4) DG training consumes a depth-varying redundancy gradient that standard attention develops. They do \emph{not} yet establish:
+The current results establish that (1) differential payloads improve BPB over standard attention, (2) the improvement is sustained to at least 5000 steps, (3) the depth schedule is necessary (constant-$\alpha$ hurts), and (4) standard attention develops a depth-varying redundancy gradient that DG interacts with in a batch-size-dependent manner. They do \emph{not} yet establish:
 \begin{itemize}
     \item Whether gate collapse is caused by batch size specifically, or by correlated factors (hardware, gradient noise profile, data diversity per step).
     \item Whether the improvement generalizes beyond 16\,MB to larger model scales.
@@ -417,7 +411,8 @@ The following experiments are designed to stress-test the two main claims---that
     \item \textbf{Isolating gate collapse}: Run learned-$\beta$ DG v2.1 on a single GPU at two batch sizes ($\sim$384 and $\sim$768 sequences/step), controlling all other variables. If $\beta$ collapses to raw only at larger batch size, the causal claim is established. If it collapses at both, the explanation must be revised.
     \item \textbf{Extended training (10000+ steps)}: The 5000-step run shows no sign of plateauing. Training to 10000 steps on compiled hardware would establish the asymptotic behavior.
     \item \textbf{Model scale}: Run at 32\,MB and 64\,MB artifact sizes. The question is whether the BPB gap widens (suggesting a scaling story), holds (suggesting a constant inductive bias), or shrinks (suggesting the benefit is specific to small models). Any outcome is informative.
-    \item \textbf{Fixed schedule + large batch on H100}: Run DG v4 (fixed schedule) on H100 with the same large batch that caused v2.1's gate collapse. This tests whether the fixed schedule actually recovers the differential advantage at scale, as predicted.
+    \item \textbf{Fixed schedule + large batch on H100}: Run DG v4 (fixed schedule) on H100 with the same large batch that caused v2.1's gate collapse. This tests whether the fixed schedule recovers the differential advantage at scale.
+    \item \textbf{Matched large-batch variance ratio}: Measure $r_\ell$ across 3 seeds at 786K batch tokens with compiled training to determine whether DG's gradient-consumption behavior (observed in a single preliminary run) replicates at large batch. This is the critical experiment for resolving the batch-size-dependent mechanism.
     \item \textbf{U-shaped schedule}: The standard-attention $r_\ell$ profile (Table~\ref{tab:varratio}) suggests a schedule shaped by skip-connection topology rather than a linear ramp. Test a schedule that commits most to differential encoding at skip boundaries and the deepest layers. This is the natural v5 hypothesis.
 \end{enumerate}
 
@@ -425,7 +420,7 @@ The following experiments are designed to stress-test the two main claims---that
 \section{Conclusion}
 \label{sec:conclusion}
 
-Designator-Guided Attention encodes temporal differences in the value stream with a deterministic depth schedule, achieving sustained BPB improvements over standard attention that grow through at least 5000 training steps with no sign of plateauing. The method adds no learnable parameters (in its final v4 form), reduces artifact size, and is compatible with Flash Attention and GQA. Ablations confirm the depth schedule is necessary: constant-$\alpha$ variants underperform standard attention, establishing that the improvement comes from matching differential strength to the model's depth-varying redundancy structure. Variance ratio measurements on matched architectures reveal that standard attention training develops an inter-token redundancy gradient ($r_0 = 1.34 \to r_{10} = 0.94$) that DG training consumes entirely ($r_\ell \approx 0.91$, flat). The standard model's redundancy profile is shaped by the U-Net skip-connection topology, suggesting that architecture-aware schedules could further improve performance.
+Designator-Guided Attention encodes temporal differences in the value stream with a deterministic depth schedule, achieving sustained BPB improvements over standard attention that grow through at least 5000 training steps with no sign of plateauing. The method adds no learnable parameters (in its final v4 form), reduces artifact size, and is compatible with Flash Attention and GQA. Ablations confirm the depth schedule is necessary: constant-$\alpha$ variants underperform standard attention. Variance ratio measurements across three seeds reveal that standard attention develops a robust depth-varying redundancy gradient, and that DG Attention's interaction with this gradient is batch-size-dependent---amplifying it at small batch and potentially consuming it at large batch. The redundancy profile is shaped by the U-Net skip-connection topology across all conditions, suggesting that architecture-aware schedules could further improve performance. Matched large-batch experiments are the critical next step.
 
 % ============================================================
 \bibliographystyle{plainnat}
