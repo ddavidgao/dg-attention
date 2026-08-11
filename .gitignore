@@ -13,3 +13,10 @@ paper/*.blg
 paper/*.log
 paper/*.out
 !paper/*.pdf
+
+# Local python env (30MB) and RunPod experiment outputs (15GB) - never commit
+.learn-venv/
+runpod_artifacts/
+# RunPod watch/supervisor logs - noise, not results
+experiments/*watch*.log
+experiments/*.nohup.log
